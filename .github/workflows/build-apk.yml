@@ -1,0 +1,72 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Criar base Android
+        run: |
+          rm -rf android
+          flutter create --platforms=android --org com.vida --project-name vida_com_proposito /tmp/base
+          cp -r /tmp/base/android ./android
+
+      - name: Ajustar Android (desugaring, permissoes, receivers)
+        run: |
+          python3 - <<'PY'
+          import re, pathlib
+          a = pathlib.Path('android/app')
+          kts = a / 'build.gradle.kts'
+          if kts.exists():
+              p = kts
+              s = p.read_text()
+              s = s.replace('compileOptions {', 'compileOptions {\n        isCoreLibraryDesugaringEnabled = true', 1)
+              s += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")\n}\n'
+          else:
+              p = a / 'build.gradle'
+              s = p.read_text()
+              s = s.replace('compileOptions {', 'compileOptions {\n        coreLibraryDesugaringEnabled true', 1)
+              s += '\ndependencies {\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.0.4"\n}\n'
+          p.write_text(s)
+
+          m = a / 'src/main/AndroidManifest.xml'
+          t = m.read_text()
+          perms = ('<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n'
+                   '    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>\n    ')
+          t = t.replace('<application', perms + '<application', 1)
+          rec = ('<receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver"/>\n'
+                 '        <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">\n'
+                 '            <intent-filter>\n'
+                 '                <action android:name="android.intent.action.BOOT_COMPLETED"/>\n'
+                 '                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>\n'
+                 '            </intent-filter>\n'
+                 '        </receiver>\n    ')
+          t = t.replace('</application>', rec + '</application>', 1)
+          t = re.sub(r'android:label="[^"]*"', 'android:label="Vida com Propósito"', t, count=1)
+          m.write_text(t, encoding='utf-8')
+          PY
+
+      - run: flutter pub get
+
+      - run: flutter build apk --release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vida-com-proposito-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
